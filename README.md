@@ -1,144 +1,226 @@
-# PhishGuard: AI-Based Phishing URL Detection System
+# PhishGuard: Static URL Phishing Detection System
 
-[![Python 3.12](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Phase](https://img.shields.io/badge/Phase-0%20%7C%20Project%20Foundation-orange.svg)](#development-phases)
+[![Phase](https://img.shields.io/badge/Status-Phases%201--10%20Complete-brightgreen.svg)](#development-phases)
 
-> **Status:** Phase 0 — Project Foundation  
-> **Headline Models:** Decision Tree (Baseline) vs. Artificial Neural Network (Advanced Deep Learning)
-
----
-
-## 1. Project Purpose & Overview
-
-**PhishGuard** is an end-to-end, defensive cybersecurity machine learning system designed to detect and classify phishing URLs while providing human-readable explanations. 
-
-Modern cyber adversaries routinely deploy deceptive URLs to compromise credentials, hijack sensitive personal records, and execute financial fraud. Traditional blocklist approaches struggle with zero-hour threats and rapid domain rotation. PhishGuard evaluates URLs using statistical and deep learning models to determine whether a given URL exhibits characteristic malicious patterns—delivering an auditable classification, model confidence/probability, and concrete risk indicators to defenders and end users.
+> **Current Milestone:** Phases 1–10 Completed (Data Pipeline, Model Training, Tuning, Final Test Comparison & CLI Demo)  
+> **Headline Models:** `DecisionTreeClassifier` vs. `MLPClassifier` (scikit-learn)
 
 ---
 
-## 2. Core Principle: Static URL Analysis Only
+## 1. Project Overview
 
-A fundamental tenet of PhishGuard's design is **Static URL Analysis**:
-- **Zero Network Interaction with Target URLs**: PhishGuard evaluates URLs entirely based on lexical, syntactic, domain, and character-level properties extracted directly from the URL string.
-- **Never Fetch, Crawl, Visit, or Render Target Sites**: The system **never** establishes HTTP/HTTPS connections to, crawls, downloads content from, or renders the submitted URL.
-- **Security Justification**: Visiting or fetching untrusted URLs introduces catastrophic attack surfaces, including Server-Side Request Forgery (SSRF), remote code execution, exposure of internal network topologies, download of drive-by malware payloads, and exposure to honeypots or tracking pixels. Static analysis guarantees safety, high throughput, zero egress risk, and complete reproducibility.
+**PhishGuard** is a defensive cybersecurity machine learning system that classifies URLs as **phishing (`0`)** or **legitimate (`1`)** using **static URL analysis only**.
+
+### Core Safety Invariants
+- **Zero Network Interaction**: PhishGuard **never** visits, fetches, crawls, renders, or performs DNS/HTTP requests against submitted URLs.
+- **Deterministic Static Features**: All features are computed purely from the untrusted URL string, eliminating SSRF, drive-by malware, and egress risks.
+- **No Credential Collection**: No passwords, cookies, tokens, or authentication headers are ever collected or logged.
+- **Raw Data Immutability**: `data/raw/` is never modified in place.
 
 ---
 
-## 3. High-Level Planned Architecture
+## 2. Dataset & Leakage Controls
 
-The PhishGuard architecture is structured into five clean logical tiers with strict decoupling between offline model training and online production serving:
+PhishGuard uses the **UCI PhiUSIIL Phishing URL Dataset** (`data/raw/PhiUSIIL_Phishing_URL_Dataset.csv`):
 
+| Partition / Stage | Records | Distinct Domains | Notes |
+|---|---:|---:|---|
+| **Raw Dataset** | `235,795` | — | Preserved immutable with SHA-256 verification |
+| **Cleaned Interim** (`data/interim/cleaned_phiusiil.csv`) | `235,370` | `220,086` | `425` exact duplicate URLs removed; `100,520` phishing (`0`), `134,850` legitimate (`1`) |
+| **Training Set** (`data/processed/train.csv`, 80%) | `188,296` | `176,072` | `80,416` phishing (`0`), `107,880` legitimate (`1`) |
+| **Held-Out Test Set** (`data/processed/test.csv`, 20%) | `47,074` | `44,014` | `20,104` phishing (`0`), `26,970` legitimate (`1`) |
+
+### Domain Isolation & Data Leakage Prevention
+1. **Excluded Leakage Columns**: Webpage/DOM columns (`LineOfCode`, `HasTitle`, `HasPasswordField`, etc.), metadata (`FILENAME`), and unverified heuristic columns (`URLSimilarityIndex`, `TLDLegitimateProb`, `URLCharProb`) were audited and excluded.
+2. **Domain-Grouped Splitting**: `StratifiedGroupKFold` grouped by `Domain` ensures **0 overlapping domains** between `train.csv` and `test.csv`.
+3. **Fold-Safe Preprocessing**: During 5-fold cross-validation, `StandardScaler` is fitted independently inside each training fold via `sklearn.pipeline.Pipeline`—never on validation folds or `test.csv`.
+
+---
+
+## 3. Feature Engineering (9 Static URL Features)
+
+All models share canonical feature schema `v1.0.0` ([`src/features/schema.py`](src/features/schema.py)) extracted deterministically by [`src/features/extract.py`](src/features/extract.py):
+
+| # | Feature | Type | Description |
+|---:|---|---|---|
+| 1 | `url_length` | `int` | Total character length of the normalized URL string |
+| 2 | `hostname_length` | `int` | Character length of the parsed hostname |
+| 3 | `is_https` | `int` | Binary indicator (`1` if `https`, `0` otherwise) |
+| 4 | `is_ip_address` | `int` | Binary indicator (`1` if hostname is an IPv4/IPv6 literal) |
+| 5 | `digit_count` | `int` | Total count of numeric digits (`0–9`) in the URL |
+| 6 | `dot_count` | `int` | Total count of `.` characters in the URL |
+| 7 | `hyphen_count` | `int` | Total count of `-` characters in the URL |
+| 8 | `path_length` | `int` | Character length of the URL path component |
+| 9 | `query_length` | `int` | Character length of the URL query string |
+
+---
+
+## 4. Machine Learning Models & Architecture
+
+PhishGuard compares exactly two model families (`random_seed = 42`):
+
+1. **Decision Tree (`sklearn.tree.DecisionTreeClassifier`)**:
+   - **Baseline (Phase 6)**: Default unpruned tree (`depth = 22`, `805` nodes).
+   - **Tuned (Phase 7)**: Best hyperparameters from domain-grouped CV:
+     - `criterion="gini"`, `max_depth=10`, `min_samples_split=2`, `min_samples_leaf=1`, `ccp_alpha=0.0`, `random_state=42` (`135` nodes).
+2. **Artificial Neural Network (`sklearn.neural_network.MLPClassifier`)**:
+   - **Baseline (Phase 8)**: `hidden_layer_sizes=(16,)`, `activation="relu"`, `solver="adam"`, `batch_size=100`, `max_iter=20`, `random_state=42` (`177` trainable parameters).
+   - **Tuned (Phase 9)**: Best hyperparameters from domain-grouped CV (`ann_32_16_a0.0001_lr0.001_m50`):
+     - **Input Layer**: `9` standardized static URL features (`StandardScaler`)
+     - **Hidden Layers**: `(32, 16)` with `ReLU` activation
+     - **Output Layer**: `1` unit with `logistic` sigmoid activation (`865` total trainable weights/biases)
+     - **Optimizer & Regularization**: `solver="adam"`, `learning_rate_init=0.001`, `alpha=0.0001`, `batch_size=100`, `max_iter=50`, `random_state=42` (converged in `24` iterations, `0` convergence warnings).
+
+---
+
+## 5. Training Cross-Validation vs. Held-Out Test Results
+
+Model selection and hyperparameter tuning used **only** 5-fold domain-grouped CV on `data/processed/train.csv`:
+
+| Model | 5-Fold CV Accuracy (Train) | 5-Fold CV Macro F1 (Train) |
+|---|---:|---:|
+| Decision Tree Baseline | `0.9953` | `0.9952` |
+| Decision Tree Tuned | `0.9954` | `0.9953` |
+| ANN Baseline | `0.9952` | `0.9951` |
+| ANN Tuned | `0.9953` | `0.9952` |
+
+### Final Model Comparison on Held-Out Test Set (`data/processed/test.csv`, N = 47,074)
+
+> **Label Convention**: `0 = phishing` (positive class), `1 = legitimate` (negative class). `Precision` and `Recall` columns report macro averages; `Phishing Recall` reports recall on class `0`.
+
+| Model | Accuracy | Precision | Recall | Macro F1 | Phishing Recall | False Positives | False Negatives |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Decision Tree Baseline | `0.9955` | `0.9959` | `0.9950` | `0.9954` | `0.9909` | `28` | `182` |
+| Decision Tree Tuned | `0.9956` | `0.9961` | `0.9950` | `0.9955` | `0.9905` | `15` | `190` |
+| ANN Baseline | `0.9956` | `0.9961` | `0.9949` | `0.9955` | `0.9904` | `15` | `194` |
+| **ANN Tuned (Recommended)** | **`0.9956`** | **`0.9960`** | **`0.9950`** | **`0.9955`** | **`0.9907`** | **`22`** | **`186`** |
+
+### Recommended Model: **ANN Tuned (`ann_tuned`)**
+Under the predeclared selection rule (highest **Macro F1** primary, highest **Phishing Recall** secondary, lowest inference latency tertiary), three models tied on test Macro F1 (`0.9955`), and **ANN Tuned** achieved the highest phishing recall among them (`0.9907`, `186` missed phishing URLs vs. `190` for Tuned Decision Tree and `194` for ANN Baseline), with `0.0209s` total inference time across `47,074` test URLs.
+
+### Visual Evaluation Artifacts
+
+![PhishGuard Held-Out Test Model Comparison](artifacts/reports/model_comparison_chart.png)
+
+![PhishGuard Held-Out Test Confusion Matrices](artifacts/reports/confusion_matrices.png)
+
+Detailed results are also saved in [`artifacts/reports/final_evaluation_results.json`](artifacts/reports/final_evaluation_results.json), [`artifacts/reports/final_evaluation_results.csv`](artifacts/reports/final_evaluation_results.csv), and [`artifacts/reports/phase10_final_report.md`](artifacts/reports/phase10_final_report.md).
+
+---
+
+## 6. Installation & Usage (Windows PowerShell)
+
+### Setup Virtual Environment
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[ml,dev]"
 ```
-[ User Browser / Client ]
-            │
-            ▼ (HTTPS / JSON)
-┌────────────────────────────────────────┐
-│        React + Vite Frontend           │
-│  - URL Analysis Form                   │
-│  - Verdict & Calibrated Risk Display   │
-│  - Human-Readable Risk Indicators      │
-│  - Decision Tree vs. ANN Comparison UI │
-└───────────────────┬────────────────────┘
-                    │
-                    ▼ (REST API)
-┌────────────────────────────────────────┐
-│           FastAPI Backend              │
-│  - Input Validation & Normalization    │
-│  - Rate Limiting Hooks & Request IDs   │
-│  - /health, /model-info, /predict      │
-│  - Structured JSON Logging             │
-└───────────────────┬────────────────────┘
-                    │
-                    ▼
-┌────────────────────────────────────────┐
-│          Inference Service             │
-│  - Deterministic URL Feature Extractor │
-│  - Preprocessor Pipeline (Shared V1)   │
-│  - Decision Tree & ANN Model Runners   │
-│  - Explainability & Risk Indicator Svc │
-└───────────────────┬────────────────────┘
-                    │
-                    ▼
-┌────────────────────────────────────────┐
-│           Model Artifacts              │
-│  - decision_tree.joblib                │
-│  - ann_model.keras                     │
-│  - preprocessor.joblib / scaler        │
-│  - feature_schema.json                 │
-│  - model_metadata.json (Provenance)    │
-└────────────────────────────────────────┘
+
+### Training, Tuning & Evaluation Commands
+```powershell
+# Phase 5: Domain-grouped train/test split
+.\.venv\Scripts\python.exe -m scripts.05_split_dataset
+
+# Phase 6 & 7: Decision Tree baseline and tuning
+.\.venv\Scripts\python.exe -m scripts.06_train_decision_tree_baseline
+.\.venv\Scripts\python.exe -m scripts.07_tune_decision_tree
+
+# Phase 8 & 9: ANN baseline and hyperparameter tuning
+.\.venv\Scripts\python.exe -m scripts.08_train_ann_baseline
+.\.venv\Scripts\python.exe -m scripts.09_tune_ann
+
+# Phase 10: Final held-out test comparison & charts
+.\.venv\Scripts\python.exe -m scripts.10_evaluate_models
 ```
 
-### Decoupling Rules:
-- **Offline Training**: Data auditing, exploratory data analysis (EDA), feature selection, and training occur in controlled pipelines (`src/` and `notebooks/`).
-- **Production Serving**: The FastAPI inference service loads pre-compiled model artifacts once at startup and performs deterministic feature extraction. It **never** retrains models in response to user requests.
-- **Artifact Immobility**: Raw datasets are never bundled into the production container image.
+### Interactive Terminal Demonstration
+Runs both frozen tuned models (`Decision Tree Tuned` and `ANN Tuned`) on user-entered URLs using static feature extraction only (type `exit` to quit):
+```powershell
+.\.venv\Scripts\python.exe -m scripts.demo_cli
+```
+
+### Tests & Linting
+```powershell
+.\.venv\Scripts\ruff.exe check src/ scripts/ tests/
+.\.venv\Scripts\pytest.exe tests/ -v
+```
 
 ---
 
-## 4. Exactly Two Planned Headline ML Algorithms
+## 7. Project Directory Structure
 
-PhishGuard strictly focuses on an academic and empirical head-to-head evaluation between two model families:
-
-1. **Decision Tree (Baseline)**:
-   - *Class*: Classical, interpretable machine learning.
-   - *Implementation*: `scikit-learn` `DecisionTreeClassifier`.
-   - *Purpose*: Provides a fully transparent, highly inspectable white-box baseline with deterministic decision boundaries and direct feature splits.
-2. **Artificial Neural Network / ANN (Advanced)**:
-   - *Class*: Deep feedforward neural network / Multilayer Perceptron (MLP) tailored for tabular feature classification.
-   - *Implementation*: `TensorFlow / Keras`.
-   - *Purpose*: Captures high-dimensional non-linear interactions across lexical and structural URL attributes with regularization (Dropout, Early Stopping).
-
-> **Scientific Neutrality**: No predetermined winner is assumed. Both models are trained on the exact same feature representations, verified against strict data-leakage controls, and evaluated on an identical, sealed holdout test set across accuracy, precision, recall, F1, ROC-AUC, confusion matrix, false-positive rate, model footprint, and inference latency.
-
----
-
-## 5. Development Phases Roadmap
-
-The project adheres to a 22-phase structured lifecycle:
-
-- **Phase 0: Project Initialization & Foundation** *(Current)* — Repository layout, environment setup, safety rules, CI setup, and test scaffolding.
-- **Phase 1: Dataset Acquisition & Provenance** — Acquire UCI PhiUSIIL dataset, establish SHA-256 checksums, and verify schema immutability.
-- **Phase 2: Data Understanding & EDA** — Statistical inspection, distribution analysis, correlation matrices, and leakage risk auditing.
-- **Phase 3: Data Quality & Leakage Controls** — Removal of training identifiers, cross-split duplicate prevention, and stratified split definition.
-- **Phase 4: Preprocessing & Feature Engineering** — Canonical feature schema and deterministic URL feature extraction pipeline.
-- **Phase 5: Train/Validation/Test Strategy** — Seal the holdout test set, lock seeds, and establish evaluation protocols.
-- **Phase 6: Decision Tree Baseline** — Train and validate the un-tuned baseline tree.
-- **Phase 7: Decision Tree Tuning** — Controlled hyperparameter search over depth, split criteria, and leaf nodes.
-- **Phase 8: ANN Design & Training** — Feedforward architecture construction, binary cross-entropy loss, and validation monitoring.
-- **Phase 9: ANN Tuning & Regularization** — Hyperparameter refinement, dropout tuning, and checkpoint selection.
-- **Phase 10: Rigorous Model Comparison** — Unseal holdout test set; measure accuracy, recall, precision, ROC-AUC, latency, and footprint.
-- **Phase 11: Explainability** — Deterministic risk indicators derived from observable URL features.
-- **Phase 12: Production Inference Pipeline** — Unified runtime service consuming single URLs to structured predictions.
-- **Phase 13: FastAPI Backend** — High-performance REST API with `/health`, `/model-info`, and `/predict`.
-- **Phase 14: React Frontend** — Modern, responsive user interface with URL inspection and comparison dashboard.
-- **Phase 15: Testing & QA** — End-to-end unit, integration, contract, and UI test suites.
-- **Phase 16: Docker & Local Production Simulation** — Containerized multi-stage builds and `docker-compose` orchestration.
-- **Phase 17: Cloud Deployment** — Cloud Run container deployment with production hardening.
-- **Phase 18: Monitoring & Observability** — Structured logging, latency metrics, and privacy-preserving telemetry.
-- **Phase 19: CI/CD & Git Workflow** — Automated GitHub Actions test and build pipelines.
-- **Phase 20: Documentation & Reports** — Comprehensive architectural and empirical reports.
-- **Phase 21: Resume & Evidence Synthesis** — Defensible evidence-based summaries and technical walkthroughs.
+```text
+PHISH/
+├── artifacts/
+│   ├── metadata/               # Model & dataset provenance JSONs
+│   ├── models/                 # Frozen .joblib models (DT & ANN baseline/tuned)
+│   ├── preprocessors/          # Saved StandardScaler artifacts for ANN models
+│   └── reports/                # Phase 10 evaluation JSON, CSV, charts & report
+├── data/
+│   ├── raw/                    # Immutable PhiUSIIL raw CSV
+│   ├── interim/                # Cleaned dataset (cleaned_phiusiil.csv)
+│   └── processed/              # Domain-grouped train.csv & test.csv
+├── docs/                       # Schema, leakage audit, and model reports
+├── scripts/
+│   ├── 02_eda.py
+│   ├── 05_split_dataset.py
+│   ├── 06_train_decision_tree_baseline.py
+│   ├── 07_tune_decision_tree.py
+│   ├── 08_train_ann_baseline.py
+│   ├── 09_tune_ann.py
+│   ├── 10_evaluate_models.py
+│   └── demo_cli.py
+├── src/
+│   ├── config.py               # Paths, seeds, label mapping, invariants
+│   ├── data/                   # Load, validate, clean, domain-grouped split
+│   ├── evaluation/             # Metrics computation & Phase 10 comparison
+│   ├── features/               # Static URL feature extraction & schema v1.0.0
+│   ├── models/                 # Decision Tree & ANN training/tuning modules
+│   └── preprocessing/          # Feature matrix builder & ANN scaler utilities
+├── tests/
+│   └── unit/                   # 118 unit tests covering data, features, models
+├── AGENTS.md
+├── pyproject.toml
+└── README.md
+```
 
 ---
 
-## 6. Safety and Security Constraints
+## 8. Development Phases
 
-- **No Credential Handling**: PhishGuard never collects, stores, transmits, or handles credentials, cookies, passwords, or personal identity information.
-- **Untrusted Input**: All user inputs are sanitized and length-capped before processing.
-- **Privacy Protection**: Server logging records request IDs, latencies, model versions, and feature metrics without logging raw submitted URLs by default.
-- **Immutability of Raw Data**: Data located in `data/raw/` is read-only and preserved permanently in its pristine original format.
+### Completed (Phases 0–10)
+- [x] **Phase 0**: Project Foundation & Repository Setup
+- [x] **Phase 1**: Dataset Acquisition & Provenance
+- [x] **Phase 2**: Data Understanding & EDA
+- [x] **Phase 3**: Data Quality & Leakage Controls
+- [x] **Phase 4**: Preprocessing & Feature Engineering (9 static URL features)
+- [x] **Phase 5**: Train/Validation/Test Strategy (domain-grouped 80/20 split)
+- [x] **Phase 6**: Decision Tree Baseline
+- [x] **Phase 7**: Decision Tree Hyperparameter Tuning
+- [x] **Phase 8**: ANN Baseline Design & Training
+- [x] **Phase 9**: ANN Hyperparameter Tuning & Regularization
+- [x] **Phase 10**: Final Model Comparison & CLI Demonstration
+
+### Future Development (Phases 11–21)
+- [ ] **Phase 11**: Explainability & Risk Indicators
+- [ ] **Phase 12**: Production Inference Pipeline
+- [ ] **Phase 13**: FastAPI Backend
+- [ ] **Phase 14**: React Frontend
+- [ ] **Phase 15**: End-to-End Testing & QA
+- [ ] **Phase 16**: Docker & Local Production Simulation
+- [ ] **Phase 17**: Cloud Deployment
+- [ ] **Phase 18**: Monitoring & Observability
+- [ ] **Phase 19**: CI/CD & Git Workflow
+- [ ] **Phase 20**: Final Project Documentation & Presentation
+- [ ] **Phase 21**: Resume & Interview Preparation
 
 ---
 
-## 7. Current Status: Phase 0 — Project Foundation
+## 9. Project Limitations
 
-Phase 0 establishes the engineering scaffolding:
-- Repository directory structure initialized.
-- Virtual environment and Python 3.12 compatibility configured.
-- Core project metadata defined via `pyproject.toml` and `requirements.txt`.
-- Agent operating rules locked in `AGENTS.md`.
-- Baseline test suite initialized with `pytest`.
-- Docker and container orchestration specifications prepared.
+1. **Static URL Scope**: Only 9 lexical and structural URL features are used. Phishing pages hosted on compromised legitimate domains with normal-looking URLs cannot be detected without external signals (DNS, WHOIS, TLS certificates, or page content).
+2. **Dataset Generalization**: All metrics reflect unseen domains from the PhiUSIIL dataset; real-world deployment would require periodic evaluation against emerging URL patterns and URL shorteners.
+3. **Prior Baseline Decision Tree Test Evaluation**: The Phase 6 baseline Decision Tree had been evaluated on `test.csv` earlier in the project lifecycle. Neither prior nor current test results were used to adjust any model configurations.

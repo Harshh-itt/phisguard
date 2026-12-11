@@ -37,7 +37,10 @@ class ClassificationMetrics(BaseModel):
     recall_weighted: float = Field(description="Weighted-averaged recall")
     f1_weighted: float = Field(description="Weighted-averaged F1 score")
     confusion_matrix: list[list[int]] = Field(
-        description="2x2 confusion matrix [[TN, FP], [FN, TP]]"
+        description=(
+            "2x2 confusion matrix (rows=true, cols=pred in labels order). "
+            "For labels=(0, 1) with 0=phishing (positive): [[TP, FN], [FP, TN]]"
+        )
     )
     per_class: dict[str, ClassMetrics] = Field(
         description="Metrics breakdown keyed by class name"
